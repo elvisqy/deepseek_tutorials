@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="从三轮 128K / 1K 压测理解 2P1D 的 Prefill 供给上限、Decode 负载和 TPOT，附交互式稳态计算。">
+<title>2P1D 的瓶颈为什么在 P 侧？｜DeepSeek V4.1-Flash 性能分析</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect x='2' y='4' width='16' height='14' rx='3' fill='%232853e6'/%3E%3Crect x='2' y='22' width='16' height='14' rx='3' fill='%232853e6'/%3E%3Crect x='22' y='10' width='16' height='20' rx='3' fill='%23018178'/%3E%3C/svg%3E">
+<style>
+:root{--ink:#11253f;--text:#30445d;--quiet:#51637a;--line:#d7e0ed;--soft:#f4f7fc;--blue:#254ed8;--blue2:#345ee6;--teal:#007a72;--green:#038578;--orange:#a34b06;--rad:16px;--mono:Consolas,"SFMono-Regular","Liberation Mono",monospace}
+*{box-sizing:border-box}
+html{scroll-padding-top:82px;scroll-behavior:smooth}
+body{margin:0;color:var(--ink);font:1rem/1.8 "Segoe UI","PingFang SC","Microsoft YaHei",Arial,sans-serif;font-variant-numeric:tabular-nums;background:white;-webkit-font-smoothing:antialiased}
+.wrap{width:min(1140px,90%);margin-inline:auto}
+h1,h2,h3,p,ul,dl,dd,figure{margin:0}
+a{color:inherit;text-decoration:none}
+button,input{font:inherit}
+button,summary{cursor:pointer}
+button{color:var(--text);background:white;border:1px solid var(--line);border-radius:8px;line-height:1.4;font-weight:600;font-size:.9rem;padding:9px 14px}
+button:hover,button:focus-visible{background:#eef3ff;border-color:#9bb1fa;color:var(--blue)}
+:focus-visible{outline:3px solid #5a83ed;outline-offset:4px}
+b,strong{font-weight:700;color:var(--ink)}
+.blue{color:var(--blue)}.teal{color:var(--teal)}.warm{color:var(--orange)}
+p{color:var(--text);text-wrap:pretty}h2{font-size:clamp(1.6rem,2.3vw,2.1rem);line-height:1.4;letter-spacing:-.035em}
+h3{font-size:1.17rem;line-height:1.5;letter-spacing:-.02em}
+.note,figcaption{font-size:.91rem;color:var(--quiet);line-height:1.75}
+header{position:sticky;top:0;z-index:5;background:rgba(255,255,255,.97);border-bottom:1px solid var(--line)}
+.top,.brand,nav,.inline,.heading,.keys,.tools,.legend,.rowtop,.end{display:flex;align-items:center}
+.top{height:68px;gap:38px;justify-content:space-between}
+.brand{gap:11px;font-size:1.1rem;font-weight:750;white-space:nowrap}
+.brand svg{width:31px;height:31px}
+nav{margin-left:auto;gap:32px;height:100%;font-size:.94rem;color:var(--quiet);font-weight:600}
+nav a{height:100%;display:flex;align-items:center;position:relative}
+nav a:hover,nav a.current{color:var(--blue)}
+nav a.current:after{content:"";position:absolute;height:3px;bottom:-1px;left:0;right:0;background:var(--blue)}
+.inline{gap:8px;white-space:nowrap}
+.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.hero{position:relative;background:linear-gradient(112deg,#f7faff 0%,#f1f6ff 62%,#effaf9 99%);border-bottom:1px solid var(--line);overflow:hidden}
+.hero:before{content:"";position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(#a6bfde 1px,transparent 1.1px);background-size:18px 18px;mask-image:linear-gradient(to right,transparent 30%,#0007 90%)}
+.intro{position:relative;display:grid;grid-template-columns:1.17fr 1fr;align-items:center;gap:22px;padding-block:44px}
+.kicker{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:.9rem;font-weight:650;color:var(--blue);line-height:1.5}
+.kicker time{color:var(--quiet);font-weight:500;border-left:1px solid #b9c8dc;padding-left:12px}
+h1{font-size:clamp(2.2rem,3.7vw,3.28rem);line-height:1.22;letter-spacing:-.045em;margin:15px 0 17px;font-weight:780}
+h1 span{white-space:nowrap}
+.lead{max-width:34em;font-size:1.09rem;line-height:1.85}
+.keys{gap:0;margin-top:21px;font-size:.92rem;color:var(--quiet);line-height:1.4;flex-wrap:wrap;row-gap:9px;font-weight:500}
+.keys span+span{border-left:1px solid #b9c9e1;padding-left:14px;margin-left:14px}
+.chips{display:block;width:100%;height:auto;overflow:visible}
+section.part{padding-block:52px;border-bottom:1px solid var(--line)}
+.heading,.rowtop,.end{justify-content:space-between;gap:16px}
+.heading{margin-bottom:22px;flex-wrap:wrap}
+.heading p{margin-top:8px}
+.evidence{display:grid;grid-template-columns:1.4fr 1fr;align-items:stretch;border:1px solid var(--line);border-radius:var(--rad);box-shadow:0 5px 24px #1a356506;overflow:hidden}
+.comparison,.reading{padding:26px 30px}
+.reading{border-left:1px solid var(--line);background:#f8faff}
+.legend{gap:22px;margin-top:14px;flex-wrap:wrap;font-size:.9rem;color:var(--text);line-height:1.6}
+.legend span{display:flex;align-items:center;gap:7px}
+.legend span:before{content:"";height:11px;width:11px;background:var(--blue2);border-radius:3px}
+.legend span+span:before{background:var(--green)}
+.barlist{margin:20px 0 18px;display:grid;gap:15px}
+.barline{display:grid;grid-template-columns:70px 1fr;align-items:center;gap:12px}
+.barline>span{font-size:.91rem;font-weight:600}
+.track{display:flex;border-radius:6px;height:36px;background:repeating-linear-gradient(to right,#e6ebf4 0 1px,transparent 1px 25%);align-items:stretch}
+.first,.after{display:flex;justify-content:center;align-items:center;font-weight:650;color:#fff;font-size:.94rem;line-height:1;background:var(--blue2);width:var(--len);border-radius:5px 0 0 5px}
+.after{background:var(--green);border-radius:0 5px 5px 0;border-left:2px solid white}
+.delta{padding-top:15px;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr;gap:12px;color:var(--quiet);font-size:.92rem}
+.delta b{display:block;font-size:1.65rem;letter-spacing:-.03em;line-height:1.4}
+.delta small,.nums small{font-size:.9rem;font-weight:500}
+.tools{gap:3px;border:1px solid var(--line);border-radius:9px;padding:3px;background:white}
+.tools button{padding:6px 12px;border:none;font-size:.94rem;border-radius:6px}
+.tools [aria-pressed=true]{background:var(--blue);color:#fff}
+.metric{margin-top:20px}
+.m-label{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:.94rem;color:var(--text)}
+.m-label b{font-size:1.54rem;line-height:1.3;letter-spacing:-.03em}
+.m-label small{font-size:.92rem;font-weight:500;letter-spacing:0}
+.gauge{height:9px;background:#e0e7f0;border-radius:6px;position:relative;margin:10px 0}
+.gauge .band{position:absolute;left:var(--l);width:var(--w);background:#84d7c6;height:100%;border:1px solid #3eb9a4;border-radius:3px}
+.gauge i{position:absolute;left:var(--pos);top:50%;width:5px;height:19px;border-radius:3px;background:#162941;box-shadow:0 0 0 2px white;transform:translate(-50%,-50%);transition:left .22s}
+.status{font-size:.89rem;display:flex;gap:8px;justify-content:space-between;color:var(--quiet)}
+.status strong{font-weight:650}
+.e-note{margin-top:13px}
+caption{text-align:left;font-weight:650;font-size:1.13rem;line-height:1.5;padding-bottom:14px}
+.tablewrap{max-width:100%;overflow-x:auto;margin-block:28px 10px;scrollbar-width:thin;scrollbar-color:#b5c5da transparent}
+table{border-spacing:0;border-collapse:collapse;white-space:nowrap;width:100%;text-align:right;color:var(--text);font-size:.96rem}
+td,th{padding:12px 14px;border-bottom:1px solid var(--line)}
+th{font-size:.9rem;color:#3a526e;font-weight:600;background:var(--soft)}
+td:first-child,th:first-child{text-align:left;font-weight:650;color:var(--ink)}
+tbody tr.em td{background:#eff4ff;color:#1b43b1;font-weight:650}
+tbody tr:hover td{background:#edf4fc}
+thead small{font-weight:400;font-size:.85rem}
+.finding{display:grid;grid-template-columns:1fr 1fr;gap:36px;margin:26px 0 0}
+.finding h3,.next h3,.math h3{margin-bottom:8px}
+details{margin-top:22px;border-top:1px solid var(--line)}
+summary{padding:16px 0 0;list-style:none;color:var(--blue);font-weight:650;display:flex;align-items:center;gap:10px;line-height:1.6}
+summary::-webkit-details-marker{display:none}
+summary:before{content:"+";font:1.35rem/1 var(--mono)}
+details[open] summary:before{content:"−"}
+details[open] summary{margin-bottom:13px}
+details p+p{margin-top:10px}
+details .tablewrap{margin-top:13px}
+.soft{background:#f6f9fd}
+.formulas{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-block:26px 19px}
+.math{background:white;padding:26px 28px;border:1px solid var(--line);border-top:4px solid var(--blue2);border-radius:12px}
+.math:last-child{border-top-color:var(--green)}
+.math .big{font-size:clamp(2rem,3.1vw,2.7rem);line-height:1.15;font-weight:720;letter-spacing:-.035em;margin:16px 0 8px}
+.big small{font-size:1rem;letter-spacing:0;font-weight:600}
+.math p+p{margin-top:12px}
+.equation{font:600 1.02rem/1.7 var(--mono),"Microsoft YaHei",sans-serif;color:var(--ink);overflow-wrap:anywhere}
+.formulas .equation{border-bottom:1px solid var(--line);padding:8px 0 14px;margin-bottom:14px}
+.prompt{margin:20px 0 10px;display:flex;height:12px;border-radius:5px;overflow:hidden;gap:2px}
+.prompt i{background:#bccdfd;width:89.92%}.prompt i+i{background:var(--blue2);width:10.08%}
+.dp{display:grid;grid-template-columns:repeat(16,1fr);gap:4px;margin:20px 0 10px}
+.dp i{height:12px;background:var(--green);border-radius:3px}
+.callout{padding:18px 23px;background:#eaf0fc;border-left:4px solid var(--blue2);border-radius:0 8px 8px 0;line-height:1.85}
+.math-note{margin-top:16px}
+.calculator{border:1px solid var(--line);border-radius:var(--rad);display:grid;grid-template-columns:1fr 1fr;overflow:hidden}
+.inputs,.nums{padding:28px 32px}
+.inputs{display:flex;flex-direction:column;justify-content:center;gap:22px}
+.rowtop label{font-weight:650;font-size:1.02rem}
+.rowtop output{color:var(--blue);font-size:1.13rem;font-weight:700;white-space:nowrap}
+input[type=range]{accent-color:var(--blue);width:100%;cursor:pointer;min-height:28px;margin:8px 0 0;display:block}
+.ends{display:flex;justify-content:space-between;color:var(--quiet);font-size:.87rem}
+.nums{background:#112c4f;color:white}
+.nums p,.nums .note{color:#d2e0f2}
+.nums .mainresult{font-size:3.25rem;line-height:1.33;font-weight:710;letter-spacing:-.045em;color:#82ebd4}
+.nums small{color:#e5f0ff;letter-spacing:0}
+.nums .equation{color:white;font-size:.97rem;font-weight:500}
+.others{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:17px 0 13px;border-top:1px solid #435d7e;margin-top:18px}
+.others dt{font-size:.9rem;color:#d2e0f2}
+.others dd{font-size:1.5rem;font-weight:650;line-height:1.5}
+.calc-note{margin-top:16px}
+.next{display:grid;grid-template-columns:repeat(3,1fr);gap:36px;margin-top:24px}
+.next article{border-top:2px solid #bacbe4;padding-top:17px}
+.next .icon{display:block;width:26px;height:26px;color:var(--blue);margin-bottom:12px}
+.next code{font-size:.93rem;font-family:var(--mono);overflow-wrap:anywhere}
+footer{padding-block:21px;color:var(--quiet);font-size:.88rem}
+footer a{font-weight:650;color:var(--blue);white-space:nowrap}
+@media(max-width:1000px){
+ .top{gap:18px}nav{gap:20px}.wrap{width:92%}.intro{grid-template-columns:1.1fr 1fr;gap:12px}.lead{font-size:1.02rem}
+ .comparison,.reading,.math,.inputs,.nums{padding:22px}.evidence{grid-template-columns:1.18fr 1fr}.next{gap:22px}
+ .barline{grid-template-columns:62px 1fr;gap:8px}.barline>span,.first,.after{font-size:.88rem}.tools button{padding:6px 10px}
+ .keys span+span{padding-left:9px;margin-left:9px}.keys{font-size:.89rem}
+}
+@media(max-width:810px){
+ .intro{grid-template-columns:1fr;padding:32px 0 20px}.chips{max-width:480px;margin:auto}.lead{max-width:none}
+ .evidence,.formulas,.calculator,.next,.finding{grid-template-columns:1fr;gap:0}
+ .reading{border-left:none;border-top:1px solid var(--line)}.formulas,.finding,.next{gap:20px}
+ .top{height:auto;display:grid;grid-template-columns:1fr auto;gap:0;padding-top:10px}
+ nav{grid-area:2/1/3/3;height:46px;margin:0;justify-content:space-between;gap:8px}
+ .print{padding:7px 12px}.brand{font-size:1rem}html{scroll-padding-top:108px}
+ section.part{padding-block:34px}
+ .tablewrap{margin-top:20px}
+ td,th{padding:10px 12px}
+ .tablewrap tr>*:first-child{position:sticky;left:0;box-shadow:1px 0 #e3e9f2}
+ .tablewrap tbody tr:not(.em)>td:first-child{background:white}
+}
+@media(max-width:520px){
+ .wrap{width:90%}.intro{padding-top:28px}.brand{gap:8px}.brand svg{width:27px;height:27px}.keys{font-size:.85rem}
+ .lead{font-size:1rem}.kicker{font-size:.85rem;gap:9px}.kicker time{padding-left:9px}
+ h1{font-size:clamp(1.8rem,8.25vw,2.35rem);margin-top:12px}
+ h2{font-size:1.54rem}.heading{margin-bottom:17px}.heading p{font-size:.98rem}
+ .comparison,.reading,.math,.inputs,.nums{padding:18px 16px}
+ .barline{grid-template-columns:58px 1fr;gap:6px}.barline>span,.first,.after{font-size:.81rem}.legend{gap:14px;font-size:.85rem}
+ .delta{font-size:.85rem;gap:6px}.delta b{font-size:1.4rem}
+ .rowtop{gap:8px;flex-wrap:wrap}.rowtop label,.rowtop output{font-size:.98rem}
+ .rowtop h3,h3{font-size:1.06rem}.tools button{padding:6px 9px;font-size:.9rem}
+ .m-label{font-size:.9rem}.m-label b{font-size:1.42rem}.status{font-size:.85rem}
+ .callout{padding:16px}.equation{font-size:.94rem}.end{align-items:flex-start}.end span{max-width:75%}
+ nav{font-size:.89rem}.print{font-size:.86rem}.others dd{font-size:1.29rem}
+}
+@media(max-width:360px){.keys span+span{margin-left:6px;padding-left:6px}.keys,nav{font-size:.8rem}.barline>span,.first,.after{font-size:.76rem}.legend{font-size:.8rem}.kicker{font-size:.8rem}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.gauge i{transition:none}}
+@page{size:A4;margin:14mm}
+@media print{
+ *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ html,body{font-size:10pt}.wrap{width:100%}header,footer,.tools,button,input,.ends{display:none!important}
+ .intro{padding:12px 0;grid-template-columns:1.1fr 1fr}h1{font-size:24pt}.chips{max-width:100%}
+ section.part{padding-block:20px}.evidence,.formulas,.calculator,.finding{grid-template-columns:1fr 1fr}
+ .next{grid-template-columns:repeat(3,1fr);gap:14px}.comparison,.reading,.inputs,.nums,.math{padding:12px}
+ .barline{grid-template-columns:50px 1fr}.first,.after{font-size:9pt}.tablewrap{overflow:visible}
+ table{font-size:9pt}td,th{padding:6px}th{font-size:8.5pt}.reading{border:0;border-left:1px solid var(--line)}
+ .tablewrap tr>*:first-child{position:static;box-shadow:none}
+ .evidence,.calculator,.math,.tablewrap,.next,.finding,.hero,.callout,tr{break-inside:avoid}
+ h2,h3,summary,.heading{break-after:avoid}summary{color:var(--ink)}summary:before{display:none}
+}
+</style>
+</head>
+<body id="top">
+<header>
+<div class="wrap top">
+<a href="#top" class="brand" aria-label="推理性能分析，回到开头"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1" y="2" width="14" height="14" rx="3.5" fill="#254ed8"/><rect x="1" y="20" width="14" height="14" rx="3.5" fill="#254ed8"/><path d="M15 9H18Q20 9 20 11V25Q20 27 18 27H15M20 18H25" stroke="#6a90dc" stroke-width="2"/><rect x="23" y="8" width="13" height="20" rx="3.5" fill="#008578"/></svg>推理性能分析</a>
+<nav aria-label="报告章节"><a href="#evidence" class="current">三轮对比</a><a href="#supply">供给分析</a><a href="#calc">负载测算</a><a href="#verify">验证建议</a></nav>
+<button type="button" id="print" class="inline print"><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6zM18 12h.1"/></svg>打印报告</button>
+</div>
+</header>
+<main>
+<div class="hero">
+<div class="wrap intro">
+<div>
+<div class="kicker">DeepSeek V4.1-Flash <time datetime="2026-12-14">2026 年 12 月 14 日</time></div>
+<h1>为什么 2P1D 的瓶颈<br>出现在 <span class="blue">P 侧</span>？</h1>
+<p class="lead">并发从 <b>240</b> 增至 <b>272</b>，两台 Prefill 每秒仍只交付约 <b class="blue">10.4 个请求</b>。新增请求主要在首个 token 前等待，Decode 每个 DP 仍在处理约 <b class="teal">10 个请求</b>，TPOT 因此稳定在 <b>15.1 ms</b> 左右。</p>
+<div class="keys"><span>128K 输入 / 1K 输出</span><span>90% 前缀复用</span><span>KV 池化开启</span></div>
+</div>
+<svg class="chips" viewBox="0 0 520 320" role="img" aria-labelledby="diagram-title diagram-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="diagram-title">两台 Prefill 向一台 Decode 交付请求</title>
+<desc id="diagram-desc">并发 250 时，P0 和 P1 合计供给 10.37 请求每秒。D 侧为 DP16，每个 DP 约有 10.1 个运行请求。</desc>
+<defs>
+<linearGradient id="topp" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#6e96ff"/><stop offset="1" stop-color="#1c44c9"/></linearGradient>
+<linearGradient id="edgep"><stop stop-color="#acc4fc"/><stop offset=".49" stop-color="#6590f7"/><stop offset=".5" stop-color="#325bd7"/><stop offset="1" stop-color="#628bff"/></linearGradient>
+<linearGradient id="topd" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#2bc1aa"/><stop offset="1" stop-color="#02655e"/></linearGradient>
+<linearGradient id="edged"><stop stop-color="#a1f0e4"/><stop offset=".49" stop-color="#43beaf"/><stop offset=".5" stop-color="#00766d"/><stop offset="1" stop-color="#30b6a1"/></linearGradient>
+</defs>
+<g stroke="#adc6e8" stroke-width="1.3" fill="none">
+<path d="M0 42H28L53 55M0 68H60M10 91H25L45 80M0 202H28L51 215M4 228H60M12 251H25L45 240"/>
+<path d="M454 158L490 136H511M453 164H520M454 170L490 192H512"/>
+</g>
+<g fill="none" stroke-linejoin="round">
+<path d="M148 70 H184 Q202 70 202 88 V147 Q202 164 219 164 H344M148 230 H184 Q202 230 202 212 V181 Q202 164 219 164" stroke="#d6e2fc" stroke-width="10"/>
+<path d="M148 70 H184 Q202 70 202 88 V147 Q202 164 219 164 H344M148 230 H184 Q202 230 202 212 V181 Q202 164 219 164" stroke="#426de4" stroke-width="2.5"/>
+</g>
+<g fill="#315de8" stroke="white" stroke-width="2"><circle cx="180" cy="70" r="5"/><circle cx="180" cy="230" r="5"/><circle cx="202" cy="117" r="5"/><circle cx="202" cy="201" r="5"/><circle cx="236" cy="164" r="5"/><circle cx="266" cy="164" r="5"/></g>
+<path d="M288 156L300 164L288 172Z" fill="#315de8"/>
+<g transform="translate(92 61) scale(0.94)" style="color:#224dcd">
+<path d="M-82 12 Q-82 7 -76 4 L-5 -32 Q0 -35 5 -32 L76 4 Q82 7 82 12 V21 Q82 25 75 29 L6 64 Q0 67 -6 64 L-75 29 Q-82 25 -82 21Z" fill="currentColor" opacity=".095"/>
+<path d="M-81 3 V14 Q-81 18 -75 21 L-5 56 Q0 59 5 56 L75 21 Q81 18 81 14 V3 Z" fill="url(#edgep)" stroke="currentColor" stroke-width="1.1"/>
+<path d="M-76 -1 L-5 -37 Q0 -40 5 -37 L76 -1 Q86 4 76 9 L5 45 Q0 48 -5 45 L-76 9 Q-86 4 -76 -1Z" fill="white" stroke="currentColor" stroke-width="1.2"/>
+<path d="M-11 40.39v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M11 40.39v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-18.4 36.616v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M18.4 36.616v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-25.8 32.842v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M25.8 32.842v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-33.2 29.067999999999998v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M33.2 29.067999999999998v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-40.6 25.294v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M40.6 25.294v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-48 21.52v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M48 21.52v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-55.400000000000006 17.745999999999995v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M55.400000000000006 17.745999999999995v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-62.800000000000004 13.971999999999994v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M62.800000000000004 13.971999999999994v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-70.2 10.198v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M70.2 10.198v7" stroke="white" stroke-width="2" opacity=".7"/>
+<path d="M-66 4 L0 -29 L66 4 L0 37Z" fill="none" stroke="currentColor" stroke-dasharray="2 3" opacity=".55"/>
+<path d="M-55 -7 V4 Q-55 7 -50 10 L-4 33 Q0 35 4 33 L50 10 Q55 7 55 4 V-7Z" fill="currentColor"/>
+<path d="M-50 -13 L-5 -36 Q0 -38 5 -36 L50 -13 Q60 -8 50 -3 L5 20 Q0 22 -5 20 L-50 -3 Q-60 -8 -50 -13Z" fill="url(#topp)" stroke="currentColor"/>
+<path d="M-46 -8 L0 -31 L46 -8 L0 15Z" stroke="#fff" stroke-opacity=".43" stroke-width="1" fill="none"/>
+<text x="0" y="0" text-anchor="middle" fill="white" font-family="Arial,sans-serif" font-weight="bold" font-size="23">P0</text>
+<text x="0" y="84" text-anchor="middle" font-size="18" font-weight="650" fill="currentColor">Prefill · DP4</text></g>
+<g transform="translate(92 221) scale(0.94)" style="color:#224dcd">
+<path d="M-82 12 Q-82 7 -76 4 L-5 -32 Q0 -35 5 -32 L76 4 Q82 7 82 12 V21 Q82 25 75 29 L6 64 Q0 67 -6 64 L-75 29 Q-82 25 -82 21Z" fill="currentColor" opacity=".095"/>
+<path d="M-81 3 V14 Q-81 18 -75 21 L-5 56 Q0 59 5 56 L75 21 Q81 18 81 14 V3 Z" fill="url(#edgep)" stroke="currentColor" stroke-width="1.1"/>
+<path d="M-76 -1 L-5 -37 Q0 -40 5 -37 L76 -1 Q86 4 76 9 L5 45 Q0 48 -5 45 L-76 9 Q-86 4 -76 -1Z" fill="white" stroke="currentColor" stroke-width="1.2"/>
+<path d="M-11 40.39v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M11 40.39v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-18.4 36.616v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M18.4 36.616v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-25.8 32.842v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M25.8 32.842v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-33.2 29.067999999999998v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M33.2 29.067999999999998v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-40.6 25.294v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M40.6 25.294v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-48 21.52v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M48 21.52v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-55.400000000000006 17.745999999999995v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M55.400000000000006 17.745999999999995v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-62.800000000000004 13.971999999999994v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M62.800000000000004 13.971999999999994v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-70.2 10.198v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M70.2 10.198v7" stroke="white" stroke-width="2" opacity=".7"/>
+<path d="M-66 4 L0 -29 L66 4 L0 37Z" fill="none" stroke="currentColor" stroke-dasharray="2 3" opacity=".55"/>
+<path d="M-55 -7 V4 Q-55 7 -50 10 L-4 33 Q0 35 4 33 L50 10 Q55 7 55 4 V-7Z" fill="currentColor"/>
+<path d="M-50 -13 L-5 -36 Q0 -38 5 -36 L50 -13 Q60 -8 50 -3 L5 20 Q0 22 -5 20 L-50 -3 Q-60 -8 -50 -13Z" fill="url(#topp)" stroke="currentColor"/>
+<path d="M-46 -8 L0 -31 L46 -8 L0 15Z" stroke="#fff" stroke-opacity=".43" stroke-width="1" fill="none"/>
+<text x="0" y="0" text-anchor="middle" fill="white" font-family="Arial,sans-serif" font-weight="bold" font-size="23">P1</text>
+<text x="0" y="84" text-anchor="middle" font-size="18" font-weight="650" fill="currentColor">Prefill · DP4</text></g>
+<g transform="translate(407 151) scale(1.21)" style="color:#006e66">
+<path d="M-82 12 Q-82 7 -76 4 L-5 -32 Q0 -35 5 -32 L76 4 Q82 7 82 12 V21 Q82 25 75 29 L6 64 Q0 67 -6 64 L-75 29 Q-82 25 -82 21Z" fill="currentColor" opacity=".095"/>
+<path d="M-81 3 V14 Q-81 18 -75 21 L-5 56 Q0 59 5 56 L75 21 Q81 18 81 14 V3 Z" fill="url(#edged)" stroke="currentColor" stroke-width="1.1"/>
+<path d="M-76 -1 L-5 -37 Q0 -40 5 -37 L76 -1 Q86 4 76 9 L5 45 Q0 48 -5 45 L-76 9 Q-86 4 -76 -1Z" fill="white" stroke="currentColor" stroke-width="1.2"/>
+<path d="M-11 40.39v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M11 40.39v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-18.4 36.616v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M18.4 36.616v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-25.8 32.842v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M25.8 32.842v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-33.2 29.067999999999998v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M33.2 29.067999999999998v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-40.6 25.294v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M40.6 25.294v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-48 21.52v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M48 21.52v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-55.400000000000006 17.745999999999995v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M55.400000000000006 17.745999999999995v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-62.800000000000004 13.971999999999994v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M62.800000000000004 13.971999999999994v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M-70.2 10.198v7" stroke="white" stroke-width="2" opacity=".7"/><path d="M70.2 10.198v7" stroke="white" stroke-width="2" opacity=".7"/>
+<path d="M-66 4 L0 -29 L66 4 L0 37Z" fill="none" stroke="currentColor" stroke-dasharray="2 3" opacity=".55"/>
+<path d="M-55 -7 V4 Q-55 7 -50 10 L-4 33 Q0 35 4 33 L50 10 Q55 7 55 4 V-7Z" fill="currentColor"/>
+<path d="M-50 -13 L-5 -36 Q0 -38 5 -36 L50 -13 Q60 -8 50 -3 L5 20 Q0 22 -5 20 L-50 -3 Q-60 -8 -50 -13Z" fill="url(#topd)" stroke="currentColor"/>
+<path d="M-46 -8 L0 -31 L46 -8 L0 15Z" stroke="#fff" stroke-opacity=".43" stroke-width="1" fill="none"/>
+<text x="0" y="0" text-anchor="middle" fill="white" font-family="Arial,sans-serif" font-weight="bold" font-size="23">D</text>
+<text x="0" y="84" text-anchor="middle" font-size="14.6" font-weight="650" fill="currentColor">Decode · DP16</text></g>
+<g text-anchor="middle"><text x="264" y="112" fill="#173caa" font-size="30" font-weight="750">10.37</text><text x="264" y="142" fill="#39587e" font-size="17">请求 / 秒</text>
+<text x="407" y="279" fill="#275567" font-size="17">单 DP 约 10.1 个请求</text></g>
+</svg>
+</div>
+</div>
+<section id="evidence" class="part">
+<div class="wrap">
+<div class="heading"><div><h2>多出来的 32 个请求去哪了？</h2><p>从提交到收到首个 token，平均在途请求增加了 32.11 个。进入解码阶段的请求数几乎没变。</p></div></div>
+<div class="evidence">
+<figure class="comparison">
+<h3>不同并发下的平均在途请求数</h3>
+<div class="legend"><span>首个 token 前</span><span>首个 token 后</span></div>
+<div class="barlist" role="list" aria-label="客户端中段按阶段拆分的在途请求数">
+<div class="barline" role="listitem" aria-label="并发 240，首个 token 前 77.62 个，首个 token 后 162.31 个"><span>240 并发</span><div class="track"><span class="first" style="--len:28.53676470588235%">77.62</span><span class="after" style="--len:59.67279411764706%">162.31</span></div></div>
+<div class="barline" role="listitem" aria-label="并发 250，首个 token 前 88.88 个，首个 token 后 161.07 个"><span>250 并发</span><div class="track"><span class="first" style="--len:32.67647058823529%">88.88</span><span class="after" style="--len:59.21691176470588%">161.07</span></div></div>
+<div class="barline" role="listitem" aria-label="并发 272，首个 token 前 109.73 个，首个 token 后 162.22 个"><span>272 并发</span><div class="track"><span class="first" style="--len:40.341911764705884%">109.73</span><span class="after" style="--len:59.639705882352935%">162.22</span></div></div>
+</div>
+<div class="delta"><div>首个 token 前变化<b class="blue">+32.11 <small>个</small></b></div><div>首个 token 后变化<b class="teal">−0.09 <small>个</small></b></div></div>
+</figure>
+<div class="reading">
+<div class="rowtop"><h3>全程均值</h3><div class="tools" role="group" aria-label="切换压测并发">
+<button data-c="240" aria-label="并发 240" aria-pressed="false">240</button><button data-c="250" aria-label="并发 250" aria-pressed="true">250</button><button data-c="272" aria-label="并发 272" aria-pressed="false">272</button>
+</div></div>
+<div aria-live="polite" aria-atomic="true">
+<div class="metric">
+<div class="m-label"><span>首 token 时延 TTFT</span><b><span id="ttft">9,159.0</span> <small>ms</small></b></div>
+<div class="gauge" aria-hidden="true" style="--l:33.333%;--w:33.333%"><span class="band"></span><i id="g1" style="--pos:52.65%"></i></div>
+<div class="status"><span>目标 8,000–10,000 ms</span><strong id="tstatus" class="teal">区间内</strong></div>
+</div>
+<div class="metric">
+<div class="m-label"><span>每 token 耗时 TPOT</span><b><span id="tpot">15.086</span> <small>ms</small></b></div>
+<div class="gauge" aria-hidden="true" style="--l:50%;--w:25%"><span class="band"></span><i id="g2" style="--pos:13.575%"></i></div>
+<div class="status"><span>目标 18–20 ms</span><strong id="pstatus" class="warm">低于下限 2.914 ms</strong></div>
+</div>
+</div>
+<p class="note e-note" id="roundnote">并发 250 的 TTFT 均值达标，P90 为 10,636.6 ms，已超过 10,000 ms。</p>
+</div>
+</div>
+<p class="note e-note">在途请求数取客户端中段，去掉开头 30 秒和末尾 35 秒。时延采用 AISBench 全程口径，绿色区段标记目标范围，深色竖线标记实测值。TPOT 低于下限表示生成更快。</p>
+<div class="tablewrap" role="region" aria-label="三轮供给与负载对照表，可横向滚动" tabindex="0">
+<table id="runs"><caption>服务端负载与客户端时延对照</caption>
+<thead><tr><th>并发</th><th>P 供给 <small>请求/s</small></th><th>P 等待</th><th>D 运行</th><th>单 DP 平均 BS</th><th>TTFT <small>ms</small></th><th>TPOT <small>ms</small></th></tr></thead>
+<tbody>
+<tr data-r="240"><td>240</td><td>10.44</td><td>56.89</td><td>163.61</td><td>10.23</td><td>8,009.8</td><td>15.085</td></tr>
+<tr data-r="250" class="em"><td>250</td><td>10.37</td><td>67.79</td><td>161.47</td><td>10.09</td><td>9,159.0</td><td>15.086</td></tr>
+<tr data-r="272"><td>272</td><td>10.39</td><td>87.85</td><td>163.57</td><td>10.22</td><td>10,975.2</td><td>15.141</td></tr>
+</tbody></table></div>
+<p class="note">P 供给、等待和 D 运行取服务端中段均值。BS 指批量大小，此处用每个数据并行副本（DP）的平均运行请求数近似。TTFT、TPOT 为客户端全程均值。</p>
+<div class="finding">
+<article><h3>P 等待队列多了约 31 个请求</h3><p>用平均等待数除以交付速率，三轮 P 侧等待时间约为 <b>5.45、6.53、8.45 秒</b>。首尾相差 3 秒，与 TTFT 增加的 2.97 秒接近。等待包含排队和等待 KV 等环节。</p></article>
+<article><h3>D 每个 DP 仍在处理约 10 个请求</h3><p>三轮 D 侧平均运行数都在 161–164 之间。并发 250 时 D 等待约 3 个请求，KV 占用约 42%。这些指标支持 D 未出现明显排队，无法单独确定 D 的吞吐上限。</p></article>
+</div>
+<details><summary>查看全程与稳态数据，以及统计口径</summary>
+<div class="tablewrap" role="region" aria-label="客户端明细，可横向滚动" tabindex="0">
+<table><thead><tr><th>并发</th><th>正式请求</th><th>全程 TTFT P90 <small>ms</small></th><th>稳态 TTFT <small>ms</small></th><th>稳态 TPOT <small>ms</small></th><th>稳态请求/s</th></tr></thead>
+<tbody><tr><td>240</td><td>2,400</td><td>9,153.0</td><td>7,507.0</td><td>15.2</td><td>10.3125</td></tr>
+<tr><td>250</td><td>2,500</td><td>10,636.6</td><td>8,679.4</td><td>15.2</td><td>10.0948</td></tr>
+<tr><td>272</td><td>2,720</td><td>12,071.3</td><td>10,668.7</td><td>15.2</td><td>10.1827</td></tr></tbody></table></div>
+<p>7,620 条正式请求均成功，每条输出 1,024 个 token，已排除前缀预热。按各请求从首次到末次接收的时长除以 1,023，再取均值，得到全程 TPOT。并发 250 的 15.086 ms 保留一位小数即为 15.1 ms。</p>
+<p>客户端中段按每条请求在窗口内的停留时间计算平均在途数。首个 token 前还包含代理、传输和调度等开销。服务端在各节点本地去掉开头 30 秒和末尾 20 秒，汇总各 DP 日志。AISBench 稳态由工具独立筛选，三种窗口的统计值可交叉验证趋势。</p>
+</details>
+</div>
+</section>
+<section id="supply" class="part soft">
+<div class="wrap">
+<div class="heading"><div><h2>每秒 10.37 个请求，算少吗？</h2>
+<p>要看每个请求需要处理多少 token，也要看它在 D 侧停留多久。以下按并发 250 的数据计算。</p></div></div>
+<div class="formulas">
+<article class="math">
+<h3 class="blue">P 侧要计算多少输入？</h3>
+<p class="big blue">10.37 <small>请求 / 秒</small></p>
+<p class="equation">137,046 ÷ 13,213 ≈ 10.37</p>
+<p>长输入即使复用了约 90% 的前缀，每条仍需计算约 <b>13,213 个 token</b>。两个 P 合计每秒计算 137,046 个，平均每台 68,523 个。</p>
+<div class="prompt" aria-hidden="true"><i></i><i></i></div>
+<p class="note">前缀命中 117,888 个，约占 89.92%。深蓝色为仍需计算的部分。</p>
+<p>把复用部分也算入，逻辑输入量约 <b>136 万 token/s</b>。其中池化命中的 KV 仍可能需要读取和搬运。仅凭请求数无法评价单台 P 的计算效率。</p>
+</article>
+<article class="math">
+<h3 class="teal">D 侧能同时处理多少请求？</h3>
+<p class="big teal">10.08 <small>个请求 / DP</small></p>
+<p class="equation">10.37 × 1,023 × 0.0152 ÷ 16 ≈ 10.08</p>
+<p>首个 token 返回后还需生成 1,023 个。按稳态每个 token 耗时 15.2 ms，每条请求在解码阶段平均停留约 <b>15.55 秒</b>。</p>
+<div class="dp" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<p class="note">D 有 16 个数据并行副本。估算总在途 161.25 个，日志平均运行 161.47 个。</p>
+<p>按 Little 定律，<b>平均在途数 = 到达速率 × 平均停留时间</b>。D 侧排队很少，因此在途数与运行数接近。每个 DP 的配置上限 72 无法代表可达到的批量。</p>
+</article>
+</div>
+<p class="callout"><b>为什么两台 P 仍可能供不上？</b> 每个请求还需处理约 13,213 个输入 token，而 D 只需生成余下的 1,023 个。平均分给两台 P 后，<b>每台 P 需要处理的 token 数约为整台 D 的 6.46 倍</b>。两阶段单个 token 的成本不同，机器数量和 token 数都不能直接换算为算力比。</p>
+<details open><summary>从吞吐和排队理解 2P1D 的平衡条件</summary>
+<p>设每台 P 的可持续有效计算吞吐为 S<sub>P</sub>，D 在指定负载下的可持续输出吞吐为 S<sub>D</sub>，单位均为 token/s。按本轮实际长度换算，每秒可服务的请求数分别约为</p>
+<p class="equation">P 侧 ≈ 2 × S<sub>P</sub> / 13,213　　D 侧 ≈ S<sub>D</sub> / 1,023</p>
+<p>要让两侧恰好平衡，需要 S<sub>P</sub> / S<sub>D</sub> ≈ 6.46。若按名义输入 131,072、命中率恰好 90% 估算，则约为 6.41。能持续交付的速率受较慢环节限制。三轮里 P 一直有排队，交付速率却稳定在约 10.4 请求/s，因此优先排查 P 供给链路。当前 D 的输出吞吐随到达负载变化，尚不能用来推算 D 的最大能力。</p>
+<p>闭环压测中，若客户端保持固定并发 C、请求结束后立即补发，且各项统计来自同一稳态窗口，就有以下近似关系。式中 λ 为每秒完成请求数，时延都用秒。</p>
+<p class="equation">TTFT ≈ C / λ − 1,023 × TPOT</p>
+<p>固定 λ ≈ 10.4、TPOT ≈ 15.2 ms，将并发从 240 增至 272，首 token 等待预计增加约 <b>32 ÷ 10.4 ≈ 3.08 秒</b>。三轮 AISBench 稳态 TTFT 从 7.51 秒升至 10.67 秒，增量约 3.16 秒，与估算方向一致。</p>
+</details>
+<details><summary>为什么流式返回间隔 66.5 ms，而 TPOT 只有约 15 ms？</summary>
+<p>本轮开启 DSpark 投机解码，设置 5 个候选 token 和 4.4 的模拟接受长度。并发 250 时，D 日志折算的平均接受长度约为 4.383。用客户端稳态流式返回间隔 66.5 ms 除以 4.383，约为 15.2 ms/token。一次流式返回可能包含多个 token。</p>
+<p>这里使用了模拟接受策略。真实请求的自然接受率，以及关闭投机解码后的时延，需要独立对照测试。</p>
+</details>
+</div></section>
+<section id="calc" class="part">
+<div class="wrap">
+<div class="heading"><div><h2>如果 P 交付得更快，D 会有多忙？</h2><p>调整供给速率和假设的 TPOT，查看稳态下对应的在途请求数。输出固定为 1,024 个 token，D 保持 DP16。</p></div></div>
+<div class="calculator">
+<div class="inputs">
+<div>
+<div class="rowtop"><label for="rate">两台 P 合计供给</label><output for="rate" id="rv">10.37 请求/s</output></div>
+<input id="rate" type="range" min="6" max="22" step=".01" value="10.37">
+<div class="ends"><span>6 请求/s</span><span>22 请求/s</span></div>
+</div>
+<div>
+<div class="rowtop"><label for="latency">假设的 TPOT</label><output for="latency" id="tv">15.2 ms</output></div>
+<input id="latency" type="range" min="12" max="24" step=".1" value="15.2">
+<div class="ends"><span>12 ms</span><span>24 ms</span></div>
+</div>
+<div class="rowtop"><button type="button" id="reset">恢复基准值</button><button type="button" id="target">代入 19 ms</button></div>
+</div>
+<div class="nums" aria-live="polite" aria-atomic="true">
+<p>单 DP 平均在途请求</p>
+<div class="mainresult"><span id="per">10.08</span> <small>个 / DP</small></div>
+<div class="equation" id="eq">10.37 × 1,023 × 0.0152 ÷ 16</div>
+<dl class="others"><div><dt>D 总在途请求</dt><dd><span id="total">161.25</span> <small>个</small></dd></div><div><dt>每条解码时长</dt><dd><span id="duration">15.55</span> <small>秒</small></dd></div></dl>
+<p class="note">若 TTFT 同时保持在 8–10 秒，按闭环关系折算，总并发约为 <span id="concurrency">244.2–264.9</span>。</p>
+</div></div>
+<p class="calc-note"><strong>如何解读 19 ms？</strong> 假设供给仍为 10.37 请求/s，TPOT 为 19 ms，D 每个 DP 平均会有约 <b>12.60</b> 个在途请求。这个等式无法反向保证把批量调到 12.60 就能得到 19 ms。</p>
+<p class="note e-note">测算假设负载充足、供需稳定且 D 能持续接收所有请求。总并发区间仅用于核对假设是否自洽。实际 TPOT 会随批量、上下文和投机接受长度等因素变化。</p>
+<details><summary>查看固定 TPOT 为 15.2 ms 的六档供给测算</summary>
+<div class="tablewrap" role="region" aria-label="六档假设供给下的 D 侧负载，可横向滚动" tabindex="0">
+<table><thead><tr><th>P 合计请求/s</th><th>相对基准</th><th>D 总在途</th><th>每 DP 在途</th></tr></thead>
+<tbody>
+<tr class="em"><td>10.37</td><td>基准</td><td>161.25</td><td>10.08</td></tr>
+<tr><td>12.00</td><td>+16%</td><td>186.60</td><td>11.66</td></tr>
+<tr><td>14.00</td><td>+35%</td><td>217.69</td><td>13.61</td></tr>
+<tr><td>16.00</td><td>+54%</td><td>248.79</td><td>15.55</td></tr>
+<tr><td>18.00</td><td>+74%</td><td>279.89</td><td>17.49</td></tr>
+<tr><td>20.00</td><td>+93%</td><td>310.99</td><td>19.44</td></tr>
+</tbody></table></div>
+<p class="note">基准速率取自并发 250 的服务日志，其余五档均为假设情景。只要解码时长保持不变，D 侧在途数就与供给速率成正比。</p>
+</details>
+</div>
+</section>
+<section id="verify" class="part soft">
+<div class="wrap">
+<h2>下一轮如何验证？</h2>
+<p class="math-note">先测出目标时延对应的真实批量，再比较 P 侧能否持续提供所需请求量。</p>
+<div class="next">
+<article><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M3 3v18h18M7 15l4-5 4 2 5-8"/><circle cx="7" cy="15" r="1"/><circle cx="15" cy="12" r="1"/></svg><h3>测 D 的批量与时延曲线</h3>
+<p>保持 128K 上下文、DP16 和同一投机解码配置，单独测试 D。让每个 DP 的实际批量依次接近 <b>10、12、14、16、18、20</b>，记录稳定 TPOT 和输出吞吐。</p></article>
+<article><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 12h1m3 0h1m3 0h.1M8 16h1m3 0h1m3 0h.1"/></svg><h3>反推达标所需的供给</h3>
+<p>找到 TPOT 落入 18–20 ms 时的单 DP 平均运行数 b，在 D 排队可忽略时，按 <b>16 × b ÷ (1,023 × TPOT 秒数)</b> 估算每秒所需请求量，与 10.37 对照。</p></article>
+<article><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M3 6h8m4 0h6M3 12h3m4 0h11M3 18h11m4 0h3"/><circle cx="13" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg><h3>拆分 P 的时间开销</h3>
+<p>分别记录排队、池化读取、分块和前向计算。以并发 250 为基线，显存允许时单独对比 P 每批 token 预算 <b>8,192 与 16,384</b>，同步检查交付速率、TTFT 和 TPOT。</p></article>
+</div>
+<details><summary>测试配置与结论边界</summary>
+<p>两台 P 各为 TP1、DP4、PCP4，启用前缀缓存和分块预填充，每批 token 预算为 8,192，小于每请求剩余的约 13,213 个 token。D 为 TP1、DP16、PCP1，启用异步调度，单 DP 最大序列数 72。两端开启 KV 池化。</p>
+<p>并发 250 时，P 到 D 的 KV 拉取耗时中位数为 39.46 ms，P95 为 41.78 ms。该项未覆盖 P 从缓存池读取前缀的完整耗时。现有记录能定位到 P 侧交付受限，仍需进一步拆分计算、读取和调度耗时。提高单批预算的收益也要靠对照实验确认。</p>
+<p>若固定 2P1D 下 P 的交付速率提升、D 运行数随之增加且 TTFT 仍有余量，再逐档增加并发。若允许改变配比，可另测 3P1D，并单独记录结果。</p>
+</details>
+</div>
+</section>
+</main>
+<footer><div class="wrap end"><span>数据来源为 2026 年 12 月 14 日三轮 AISBench 压测及 vLLM 服务日志。</span><a href="#top">回到顶部</a></div></footer>
+<script>
+(function(){
+'use strict';
+const $ = id => document.getElementById(id);
+const rounds = {
+  240:[8009.8,15.085,'并发 240 的 TTFT 均值刚进入目标区间，P90 为 9,153.0 ms。'],
+  250:[9159,15.086,'并发 250 的 TTFT 均值达标，P90 为 10,636.6 ms，已超过 10,000 ms。'],
+  272:[10975.2,15.141,'并发 272 的 TTFT 均值超出上限，P90 升至 12,071.3 ms。']
+};
+function showRound(n) {
+  const [tt,pt,note]=rounds[n];
+  document.querySelectorAll('[data-c]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.c===n)));
+  document.querySelectorAll('[data-r]').forEach(el=>el.classList.toggle('em',el.dataset.r===n));
+  $('ttft').textContent=tt.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1});
+  $('tpot').textContent=pt.toFixed(3);
+  $('g1').style.setProperty('--pos',((tt-6000)/60)+'%');
+  $('g2').style.setProperty('--pos',((pt-14)/8*100)+'%');
+  $('tstatus').textContent=tt>10000?'超出上限 '+(tt-10000).toFixed(1)+' ms':'区间内';
+  $('tstatus').className=tt>10000?'warm':'teal';
+  $('pstatus').textContent='低于下限 '+(18-pt).toFixed(3)+' ms';
+  $('roundnote').textContent=note;
+}
+document.querySelectorAll('[data-c]').forEach(b=>b.addEventListener('click',()=>showRound(b.dataset.c)));
+function calculate(){
+ const r=Number($('rate').value), t=Number($('latency').value), seconds=1023*t/1000, total=r*seconds;
+ const a=r.toFixed(2)+' 请求/s', b=t.toFixed(1)+' ms';
+ $('rv').textContent=a;
+ $('tv').textContent=b;
+ $('rate').setAttribute('aria-valuetext',a);
+ $('latency').setAttribute('aria-valuetext',b);
+ $('per').textContent=(total/16).toFixed(2);
+ $('eq').textContent=r.toFixed(2)+' × 1,023 × '+(t/1000).toFixed(4)+' ÷ 16';
+ $('total').textContent=total.toFixed(2);
+ $('duration').textContent=seconds.toFixed(2);
+ $('concurrency').textContent=(total+r*8).toFixed(1)+'–'+(total+r*10).toFixed(1);
+}
+['rate','latency'].forEach(key=>$(key).addEventListener('input',calculate));
+$('target').addEventListener('click',()=>{$('latency').value='19';calculate()});
+$('reset').addEventListener('click',()=>{$('rate').value='10.37';$('latency').value='15.2';calculate()});
+calculate();
+$('print').addEventListener('click',()=>window.print());
+let hidden=[];
+window.addEventListener('beforeprint',()=>{hidden=Array.from(document.querySelectorAll('details:not([open])'));hidden.forEach(el=>el.open=true)});
+window.addEventListener('afterprint',()=>hidden.forEach(el=>el.open=false));
+const links=Array.from(document.querySelectorAll('nav a'));
+const parts=links.map(a=>document.querySelector(a.getAttribute('href')));
+function setActive(){
+ let i=0;
+ parts.forEach((el,j)=>{if(el.getBoundingClientRect().top<=135)i=j});
+ if (window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-3)i=parts.length-1;
+ links.forEach((a,j)=>{a.classList.toggle('current',i===j);if(i===j)a.setAttribute('aria-current','location');else a.removeAttribute('aria-current')});
+}
+window.addEventListener('scroll',setActive,{passive:true});
+window.addEventListener('resize',setActive);
+setActive();
+})();
+</script>
+</body>
+</html>
