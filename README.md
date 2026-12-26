@@ -2,6 +2,10 @@
 
 DeepSeek 模型运行机制与推理优化的可视化教程集合。
 
+## 互动游戏
+
+[鲸游山海 · DeepSeek V4.1 Flash 彩墨卷](https://elvisqy.github.io/deepseek_tutorials/deepseek-v41-flash-game/) 将模型推理流程拆成六关、30 道互动题。跟随灵鲸走过稀疏注意力、专家路由和投机解码，最后挑战 Ascend 1P1D 部署。[查看玩法与离线版](./deepseek-v41-flash-game/)
+
 ## 教程
 
 - [SWA Replay 流程](./swa-bound-replay/)：以动态流程说明 DeepSeek V4.1-Flash 在 Replay 开启和关闭时的窗口计算、缓存命中、逐层 SWA 恢复以及双缓存命中边界。

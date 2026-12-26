@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>鲸游山海 · 离线版下载</title>
+<style>
+@font-face{font-family:Brush;src:url("assets/brush.woff2") format("woff2");font-display:swap}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100svh;display:flex;align-items:center;color:#123d3a;background:#fff1db url("assets/map.webp") 55% center/cover no-repeat;font:17px/1.8 system-ui,sans-serif}
+main{width:100%;padding:clamp(60px,12vh,160px) 7vw;background:linear-gradient(90deg,#fff3ddfa,#fff3dde8 min(550px,74%),#fff3dd12)}
+h1{font:400 clamp(54px,9vw,108px)/1.2 Brush,KaiTi,serif;margin:.16em 0 .1em}
+small{color:#96361d;letter-spacing:.08em}p{max-width:25em;margin:.4em 0 1.5em}
+nav{display:flex;align-items:center;gap:1.6em;flex-wrap:wrap}a{color:inherit;text-underline-offset:.25em}
+#save{background:#154c46;color:#fff8e4;padding:.64em 1.36em;text-decoration:none;border-radius:4px}
+#save[href]:hover{background:#95351f}#save:not([href]){opacity:.72}
+@media(max-width:640px){body{align-items:flex-start;background-position:62% bottom}main{padding-block:12vh 24vh;background:linear-gradient(#fff3dd 15%,#fff3dde8 68%,transparent)}}
+</style>
+</head>
+<body>
+<main>
+<small>DeepSeek V4.1 Flash · 彩墨卷</small>
+<h1>鲸游山海</h1>
+<p id="status" role="status">正在把六境插画、字体和题目装入一个文件…</p>
+<nav><a id="save" download="鲸游山海-DeepSeek-V4.1-Flash-彩墨卷.html">准备中…</a><a href="./">在线游玩</a></nav>
+<noscript>请开启 JavaScript 后重新打开下载页。</noscript>
+</main>
+<script>
+async function getFile(path) {
+  const response=await fetch(path);
+  if (!response.ok) throw new Error(path);
+  return response;
+}
+async function bundle() {
+  let html=await (await getFile('./index.html')).text();
+  const paths=[...new Set(html.match(/assets\/[a-z0-9-]+\.(?:webp|woff2)/g))];
+  if(paths.length!==9) throw new Error('Incomplete resources');
+  const resources=await Promise.all(paths.map(async path=>{
+    const bytes=await (await getFile(path)).arrayBuffer();
+    const type=path.endsWith('.webp')?'image/webp':'font/woff2';
+    const uri=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result);
+      reader.onerror=()=>reject(reader.error);
+      reader.readAsDataURL(new Blob([bytes],{type}));
+    });
+    return [path,uri];
+  }));
+  for(const [path,uri] of resources) html=html.replaceAll(path,uri);
+  const file=new Blob([html],{type:'text/html;charset=utf-8'});
+  const save=document.querySelector('#save');
+  save.href=URL.createObjectURL(file);
+  save.textContent='下载离线版';
+  document.querySelector('#status').textContent='保存这个 HTML 文件，之后用浏览器打开就能离线游玩。在线版的答题进度会保留在原浏览器中。';
+}
+bundle().catch(()=>{
+  document.querySelector('#status').textContent='部分资源未能加载，请检查网络后重试。';
+  const save=document.querySelector('#save');
+  save.removeAttribute('download');
+  save.textContent='重新加载';
+  save.href='./download.html';
+});
+</script>
+</body>
+</html>
